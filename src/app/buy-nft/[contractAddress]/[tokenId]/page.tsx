@@ -28,6 +28,8 @@ export default function BuyNftPage() {
     const usdcAddress = (chainsToContracts[chainId]?.usdc as `0x${string}`) || "0x"
 
     const [step, setStep] = useState(1) // 1: Preview, 2: Approval, 3: Purchase
+    const [approvalTxHash, setApprovalTxHash] = useState<`0x${string}` | undefined>()
+    const [purchaseTxHash, setPurchaseTxHash] = useState<`0x${string}` | undefined>()
 
     interface Listing {
         price: bigint
@@ -49,61 +51,94 @@ export default function BuyNftPage() {
 
     // For token approval
     const {
-        data: approvalHash,
         isPending: isApprovalPending,
-        writeContract: approveToken,
+        writeContractAsync: approveTokenAsync,
         error: approvalError,
     } = useWriteContract()
 
     // For buying NFT
     const {
-        data: purchaseHash,
         isPending: isPurchasePending,
-        writeContract: buyNft,
+        writeContractAsync: buyNftAsync,
         error: purchaseError,
     } = useWriteContract()
 
-    // Transaction receipts
-    const { isSuccess: isApprovalSuccess } = useWaitForTransactionReceipt({
-        hash: approvalHash,
+    // Transaction receipts - use stored hashes
+    const approvalReceipt = useWaitForTransactionReceipt({
+        hash: approvalTxHash,
     })
+    const { isSuccess: isApprovalSuccess } = approvalReceipt
 
-    const { isSuccess: isPurchaseSuccess } = useWaitForTransactionReceipt({
-        hash: purchaseHash,
+    const purchaseReceipt = useWaitForTransactionReceipt({
+        hash: purchaseTxHash,
     })
+    const { isSuccess: isPurchaseSuccess } = purchaseReceipt
+
+    // Debug: log approval receipt status
+    useEffect(() => {
+        if (approvalTxHash) {
+            console.log("[BuyNft] Approval receipt:", {
+                hash: approvalTxHash,
+                status: approvalReceipt.status,
+                isSuccess: approvalReceipt.isSuccess,
+                isLoading: approvalReceipt.isLoading,
+                error: approvalReceipt.error?.message,
+                chainId,
+            })
+        }
+    }, [approvalTxHash, approvalReceipt.status, approvalReceipt.isSuccess, approvalReceipt.isLoading, approvalReceipt.error, chainId])
 
     // Check if NFT is actually listed (price > 0)
     const isListed = price && BigInt(price) > BigInt(0)
+
+    // Transition to step 2 when approval is confirmed
+    useEffect(() => {
+        if (isApprovalSuccess && step === 1) {
+            console.log("[BuyNft] Approval confirmed, moving to step 2")
+            setStep(2)
+        }
+    }, [isApprovalSuccess, step])
+
+    // Transition to step 3 when purchase tx is submitted
+    useEffect(() => {
+        if (purchaseTxHash && step === 2) {
+            setStep(3)
+        }
+    }, [purchaseTxHash, step])
 
     // Handle approve token
     const handleApprove = async () => {
         if (!price) return
 
+        console.log("[BuyNft] Approve started", { chainId, price, usdcAddress, marketplaceAddress })
         try {
-            await approveToken({
+            const hash = await approveTokenAsync({
                 abi: erc20Abi,
                 address: usdcAddress,
                 functionName: "approve",
                 args: [marketplaceAddress, BigInt(price)],
             })
-            setStep(2)
+            console.log("[BuyNft] Approve tx sent, hash:", hash)
+            setApprovalTxHash(hash)
         } catch (error) {
-            console.error("Error approving token:", error)
+            console.error("[BuyNft] Approve error:", error)
         }
     }
 
     // Handle buy NFT
     const handleBuy = async () => {
+        console.log("[BuyNft] Buy started", { contractAddress, tokenId })
         try {
-            await buyNft({
+            const hash = await buyNftAsync({
                 abi: marketplaceAbi,
                 address: marketplaceAddress,
                 functionName: "buyItem",
                 args: [contractAddress as `0x${string}`, BigInt(tokenId)],
             })
-            setStep(3)
+            console.log("[BuyNft] Buy tx sent, hash:", hash)
+            setPurchaseTxHash(hash)
         } catch (error) {
-            console.error("Error buying NFT:", error)
+            console.error("[BuyNft] Buy error:", error)
         }
     }
 
@@ -221,15 +256,22 @@ export default function BuyNftPage() {
                                             </div>
 
                                             <div className="pt-4">
-                                                <button
-                                                    onClick={handleApprove}
-                                                    className="w-full py-3 px-4 bg-blue-600 text-white rounded-md hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2"
-                                                    disabled={isApprovalPending}
-                                                >
-                                                    {isApprovalPending
-                                                        ? "Approving..."
-                                                        : "Approve Payment Token"}
-                                                </button>
+                                                {approvalTxHash && !isApprovalSuccess ? (
+                                                    <div className="p-4 bg-blue-50 text-blue-700 rounded-md">
+                                                        Waiting for approval transaction to be
+                                                        confirmed...
+                                                    </div>
+                                                ) : (
+                                                    <button
+                                                        onClick={handleApprove}
+                                                        className="w-full py-3 px-4 bg-blue-600 text-white rounded-md hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2"
+                                                        disabled={isApprovalPending}
+                                                    >
+                                                        {isApprovalPending
+                                                            ? "Confirm in wallet..."
+                                                            : "Approve Payment Token"}
+                                                    </button>
+                                                )}
 
                                                 {approvalError && (
                                                     <div className="p-4 bg-red-50 text-red-700 rounded-md mt-4">

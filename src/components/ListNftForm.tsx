@@ -1,7 +1,7 @@
 // components/ListNftForm.tsx
 "use client"
 
-import { useState } from "react"
+import { useState, useEffect } from "react"
 import {
     useAccount,
     useChainId,
@@ -24,6 +24,8 @@ export default function ListNftForm() {
     const [tokenId, setTokenId] = useState("")
     const [price, setPrice] = useState("")
     const [step, setStep] = useState(1) // 1: Form Input, 2: Preview, 3: Approval, 4: Listing
+    const [approvalTxHash, setApprovalTxHash] = useState<`0x${string}` | undefined>()
+    const [listingTxHash, setListingTxHash] = useState<`0x${string}` | undefined>()
 
     // For NFT owner verification
     const { data: ownerData } = useReadContract({
@@ -35,28 +37,56 @@ export default function ListNftForm() {
 
     // For NFT approval
     const {
-        data: approvalHash,
         isPending: isApprovalPending,
-        writeContract: approveNft,
+        writeContractAsync: approveNftAsync,
         error: approvalError,
     } = useWriteContract()
 
     // For listing NFT
     const {
-        data: listingHash,
         isPending: isListingPending,
-        writeContract: listNft,
+        writeContractAsync: listNftAsync,
         error: listingError,
     } = useWriteContract()
 
-    // Transaction receipts
-    const { isSuccess: isApprovalSuccess } = useWaitForTransactionReceipt({
-        hash: approvalHash,
+    // Transaction receipts - use stored hashes
+    const approvalReceipt = useWaitForTransactionReceipt({
+        hash: approvalTxHash,
     })
+    const { isSuccess: isApprovalSuccess } = approvalReceipt
 
     const { isSuccess: isListingSuccess } = useWaitForTransactionReceipt({
-        hash: listingHash,
+        hash: listingTxHash,
     })
+
+    // Debug: log approval receipt status
+    useEffect(() => {
+        if (approvalTxHash) {
+            console.log("[ListNft] Approval receipt:", {
+                hash: approvalTxHash,
+                status: approvalReceipt.status,
+                isSuccess: approvalReceipt.isSuccess,
+                isLoading: approvalReceipt.isLoading,
+                error: approvalReceipt.error?.message,
+                chainId,
+            })
+        }
+    }, [approvalTxHash, approvalReceipt.status, approvalReceipt.isSuccess, approvalReceipt.isLoading, approvalReceipt.error, chainId])
+
+    // Transition to step 3 when approval is confirmed
+    useEffect(() => {
+        if (isApprovalSuccess && step === 2) {
+            console.log("[ListNft] Approval confirmed, moving to step 3")
+            setStep(3)
+        }
+    }, [isApprovalSuccess, step])
+
+    // Transition to step 4 when listing tx is submitted
+    useEffect(() => {
+        if (listingTxHash && step === 3) {
+            setStep(4)
+        }
+    }, [listingTxHash, step])
 
     // Check if user owns the NFT
     const isOwner = ownerData === address
@@ -81,16 +111,18 @@ export default function ListNftForm() {
     const handleApprove = async () => {
         if (!nftAddress || !tokenId) return
 
+        console.log("[ListNft] Approve started", { chainId, nftAddress, tokenId, marketplaceAddress })
         try {
-            await approveNft({
+            const hash = await approveNftAsync({
                 abi: nftAbi,
                 address: nftAddress as `0x${string}`,
                 functionName: "approve",
                 args: [marketplaceAddress, BigInt(tokenId)],
             })
-            setStep(3)
+            console.log("[ListNft] Approve tx sent, hash:", hash)
+            setApprovalTxHash(hash)
         } catch (error) {
-            console.error("Error approving NFT:", error)
+            console.error("[ListNft] Approve error:", error)
         }
     }
 
@@ -98,17 +130,19 @@ export default function ListNftForm() {
     const handleList = async () => {
         if (!nftAddress || !tokenId || !price) return
 
+        console.log("[ListNft] List started", { nftAddress, tokenId, price })
         try {
             const formattedPrice = addDecimalsToPrice(price)
-            await listNft({
+            const hash = await listNftAsync({
                 abi: marketplaceAbi,
                 address: marketplaceAddress,
                 functionName: "listItem",
                 args: [nftAddress as `0x${string}`, BigInt(tokenId), formattedPrice],
             })
-            setStep(4)
+            console.log("[ListNft] List tx sent, hash:", hash)
+            setListingTxHash(hash)
         } catch (error) {
-            console.error("Error listing NFT:", error)
+            console.error("[ListNft] List error:", error)
         }
     }
 
@@ -193,13 +227,21 @@ export default function ListNftForm() {
                                 >
                                     Back
                                 </button>
-                                <button
-                                    onClick={handleApprove}
-                                    className="flex-1 py-2 px-4 bg-blue-600 text-white rounded-md hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2"
-                                    disabled={isApprovalPending}
-                                >
-                                    {isApprovalPending ? "Approving..." : "Approve NFT"}
-                                </button>
+                                {approvalTxHash && !isApprovalSuccess ? (
+                                    <div className="flex-1 p-4 bg-blue-50 text-blue-700 rounded-md">
+                                        Waiting for approval transaction to be confirmed...
+                                    </div>
+                                ) : (
+                                    <button
+                                        onClick={handleApprove}
+                                        className="flex-1 py-2 px-4 bg-blue-600 text-white rounded-md hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2"
+                                        disabled={isApprovalPending}
+                                    >
+                                        {isApprovalPending
+                                            ? "Confirm in wallet..."
+                                            : "Approve NFT"}
+                                    </button>
+                                )}
                             </div>
 
                             {approvalError && (
